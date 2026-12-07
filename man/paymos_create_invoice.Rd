@@ -6,11 +6,10 @@ paymos_create_invoice(
   client,
   amount,
   currency = "USD",
-  external_order_id = NULL,
-  description = NULL,
-  success_url = NULL,
-  cancel_url = NULL,
-  customer_email = NULL
+  external_order_id,
+  network = NULL,
+  client_id = NULL,
+  customer_fee_percent = NULL
 )
 }
 \arguments{
@@ -18,29 +17,29 @@ paymos_create_invoice(
 
 \item{amount}{Positive decimal amount as character or numeric scalar.}
 
-\item{currency}{Fiat currency code (default \code{"USD"}).}
+\item{currency}{Fiat currency code (default \code{"USD"}) or accepted asset symbol.}
 
-\item{external_order_id}{Optional merchant order identifier.}
+\item{external_order_id}{Required unique merchant order identifier (max 128 chars).}
 
-\item{description}{Optional human-readable order description.}
+\item{network}{Optional blockchain network code (e.g. \code{"TRC20"},
+\code{"POLYGON"}, \code{"BASE"}).}
 
-\item{success_url}{Optional redirect URL after completed payment.}
+\item{client_id}{Optional merchant customer identifier (max 200 chars).}
 
-\item{cancel_url}{Optional redirect URL if checkout is cancelled.}
-
-\item{customer_email}{Optional customer email address.}
+\item{customer_fee_percent}{Optional integer from 0 to 100 overriding the
+project fee split.}
 }
 \value{
 A named list representing the created Paymos invoice.
 }
 \description{
-Creates a Paymos stablecoin checkout invoice via \code{POST /api/v1/invoices}.
+Creates a Paymos checkout invoice via \code{POST /v1/invoices}.
 }
 \examples{
 mock <- function(method, url, headers, body) {
-  list(status = 200L, body = '{"id":"inv_1","checkoutUrl":"https://pay.paymos.io/inv_1"}')
+  list(status = 201L, body = '{"invoice_id":"inv_1","payment_url":"https://pay.paymos.io/i/inv_1"}')
 }
-client <- paymos_client("pm_test_123", environment = "sandbox", transport = mock)
-inv <- paymos_create_invoice(client, amount = "49.50", currency = "USD")
-inv$id
+client <- paymos_client("pk_test_123", "sk_test_123", "prj_1", transport = mock)
+inv <- paymos_create_invoice(client, amount = "49.50", currency = "USD", external_order_id = "ord-1")
+inv$invoice_id
 }

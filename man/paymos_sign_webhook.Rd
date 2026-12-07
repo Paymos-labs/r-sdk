@@ -15,10 +15,11 @@ paymos_sign_webhook(raw_body, secret, timestamp = as.integer(Sys.time()))
 Character scalar formatted as \code{t=<timestamp>,v1=<hex>}.
 }
 \description{
-Computes an \code{X-Webhook-Signature} header (\code{t=<unix>,v1=<hmac_sha256_hex>})
-suitable for testing webhook handlers locally.
+Computes an \code{X-Webhook-Signature} header
+(\code{t=<unix>,v1=<hmac_sha256_hex>}) suitable for testing webhook handlers
+locally.
 }
 \examples{
-sig <- paymos_sign_webhook('{"eventType":"invoice.paid"}', "whsec_test", 1796590000)
+sig <- paymos_sign_webhook('{"event_type":"invoice.paid"}', "whsec_test", 1700000000)
 sig
 }

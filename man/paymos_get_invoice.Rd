@@ -13,12 +13,12 @@ paymos_get_invoice(client, invoice_id)
 A named list representing the Paymos invoice.
 }
 \description{
-Fetches invoice details via \code{GET /api/v1/invoices/{invoice_id}}.
+Fetches invoice details via \code{GET /v1/invoices/\{invoice_id\}}.
 }
 \examples{
 mock <- function(method, url, headers, body) {
-  list(status = 200L, body = '{"id":"inv_1","status":"paid"}')
+  list(status = 200L, body = '{"invoice_id":"inv_1","status":"paid"}')
 }
-client <- paymos_client("pm_test_123", environment = "sandbox", transport = mock)
+client <- paymos_client("pk_test_123", "sk_test_123", "prj_1", transport = mock)
 paymos_get_invoice(client, "inv_1")$status
 }

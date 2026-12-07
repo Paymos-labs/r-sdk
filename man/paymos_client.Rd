@@ -4,18 +4,25 @@
 \usage{
 paymos_client(
   api_key,
-  environment = c("production", "sandbox"),
+  api_secret,
+  project_id,
   base_url = NULL,
   timeout = 15,
   transport = NULL
 )
 }
 \arguments{
-\item{api_key}{Character scalar containing the Paymos project API key.}
+\item{api_key}{Character scalar containing the Paymos Payment API key
+(\code{pk_test_*} or \code{pk_live_*}).}
 
-\item{environment}{Character scalar: either \code{"production"} or \code{"sandbox"}.}
+\item{api_secret}{Character scalar containing the Paymos API secret paired
+with \code{api_key}.}
 
-\item{base_url}{Optional character scalar overriding the API base URL.}
+\item{project_id}{Character scalar containing the Paymos Project ID
+(\code{prj_*}).}
+
+\item{base_url}{Optional character scalar overriding
+\code{https://api.paymos.io}.}
 
 \item{timeout}{Numeric scalar request timeout in seconds (5 to 60).}
 
@@ -25,10 +32,12 @@ paymos_client(
 An object of class \code{"paymos_client"} containing API configuration.
 }
 \description{
-Initializes configuration for calling the Paymos non-custodial stablecoin
-payment API in either production or sandbox mode.
+Initializes configuration for calling the Paymos crypto payment gateway API
+(\code{https://api.paymos.io}). Sandbox (\code{pk_test_*}) and Production
+(\code{pk_live_*}) credentials use the same base URL and HMAC-SHA256 signing
+contract.
 }
 \examples{
-client <- paymos_client("pm_test_example", environment = "sandbox")
+client <- paymos_client("pk_test_example", "sk_test_example", "prj_example")
 client$base_url
 }

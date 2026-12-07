@@ -1,28 +1,38 @@
 #' Create a Paymos Merchant API Client
 #'
-#' Initializes configuration for calling the Paymos non-custodial stablecoin
-#' payment API in either production or sandbox mode.
+#' Initializes configuration for calling the Paymos crypto payment gateway API
+#' (`https://api.paymos.io`). Sandbox (`pk_test_*`) and Production (`pk_live_*`)
+#' credentials use the same base URL and HMAC-SHA256 request signing contract.
 #'
-#' @param api_key Character scalar containing the Paymos project API key.
-#' @param environment Character scalar: either `"production"` or `"sandbox"`.
-#' @param base_url Optional character scalar overriding the API base URL.
+#' @param api_key Character scalar containing the Paymos Payment API key
+#'   (`pk_test_*` or `pk_live_*`).
+#' @param api_secret Character scalar containing the Paymos API secret paired
+#'   with `api_key`.
+#' @param project_id Character scalar containing the Paymos Project ID (`prj_*`).
+#' @param base_url Optional character scalar overriding `https://api.paymos.io`.
 #' @param timeout Numeric scalar request timeout in seconds (5 to 60).
 #' @param transport Optional custom transport function used for testing.
 #'
 #' @return An object of class `"paymos_client"` containing API configuration.
 #' @export
 #' @examples
-#' client <- paymos_client("pm_test_example", environment = "sandbox")
+#' client <- paymos_client("pk_test_example", "sk_test_example", "prj_example")
 #' client$base_url
 paymos_client <- function(api_key,
-                          environment = c("production", "sandbox"),
+                          api_secret,
+                          project_id,
                           base_url = NULL,
                           timeout = 15,
                           transport = NULL) {
   if (!is.character(api_key) || length(api_key) != 1L || is.na(api_key)) {
     stop("`api_key` must be a single character string.", call. = FALSE)
   }
-  environment <- match.arg(environment)
+  if (!is.character(api_secret) || length(api_secret) != 1L || is.na(api_secret)) {
+    stop("`api_secret` must be a single character string.", call. = FALSE)
+  }
+  if (!is.character(project_id) || length(project_id) != 1L || is.na(project_id)) {
+    stop("`project_id` must be a single character string.", call. = FALSE)
+  }
   if (!is.numeric(timeout) || length(timeout) != 1L || is.na(timeout)) {
     stop("`timeout` must be a single numeric value.", call. = FALSE)
   }
@@ -30,16 +40,15 @@ paymos_client <- function(api_key,
 
   resolved_url <- if (!is.null(base_url) && nzchar(trimws(base_url))) {
     sub("/+$", "", trimws(as.character(base_url)[1L]))
-  } else if (environment == "production") {
-    "https://api.paymos.io"
   } else {
-    "https://sandbox-api.paymos.io"
+    "https://api.paymos.io"
   }
 
   structure(
     list(
       api_key = trimws(api_key),
-      environment = environment,
+      api_secret = trimws(api_secret),
+      project_id = trimws(project_id),
       base_url = resolved_url,
       timeout = timeout,
       transport = transport
@@ -48,42 +57,96 @@ paymos_client <- function(api_key,
   )
 }
 
-paymos_is_http_url <- function(x) {
-  is.character(x) && length(x) == 1L && !is.na(x) && grepl("^https?://[^\\s/$.?#].[^\\s]*$", trimws(x), ignore.case = TRUE)
+#' Compute a Canonical Paymos HMAC-SHA256 Authorization Header
+#'
+#' Computes the canonical `Authorization` header value
+#' (`HMAC-SHA256 {api_key}:{base64}`) using the string-to-sign format
+#' `{timestamp}\n{METHOD}\n{path}\n{query}\n{body_sha256_hex_or_empty}`.
+#'
+#' @param api_key Character scalar Paymos API key.
+#' @param api_secret Character scalar Paymos API secret.
+#' @param timestamp Numeric or character Unix timestamp in seconds.
+#' @param method Character scalar HTTP method (e.g. `"POST"`, `"GET"`).
+#' @param path Character scalar request path (e.g. `"/v1/invoices"`).
+#' @param query Character scalar canonical query string with leading `"?"`, or `""`.
+#' @param body Character scalar raw UTF-8 request body, or `""` when body is absent.
+#'
+#' @return Character scalar `HMAC-SHA256 {api_key}:{base64}` header value.
+#' @export
+#' @examples
+#' paymos_authorization_header(
+#'   "pk_test_key", "sk_test_secret", "1700000000",
+#'   "POST", "/v1/invoices", "", '{"amount":"10.00"}'
+#' )
+paymos_authorization_header <- function(api_key,
+                                        api_secret,
+                                        timestamp,
+                                        method,
+                                        path,
+                                        query = "",
+                                        body = "") {
+  ts_str <- if (is.character(timestamp)) trimws(timestamp[1L]) else sprintf("%.0f", as.numeric(timestamp)[1L])
+  method_up <- toupper(trimws(as.character(method)[1L]))
+  body_str <- if (is.null(body) || !nzchar(body)) "" else as.character(body)[1L]
+  body_hash <- if (nzchar(body_str)) {
+    tolower(as.character(openssl::sha256(body_str)))
+  } else {
+    ""
+  }
+  string_to_sign <- paste(ts_str, method_up, path, query, body_hash, sep = "\n")
+  raw_sig <- as.raw(openssl::sha256(charToRaw(string_to_sign), key = charToRaw(api_secret)))
+  sig_b64 <- openssl::base64_encode(raw_sig)
+  paste0("HMAC-SHA256 ", api_key, ":", sig_b64)
 }
 
-paymos_request <- function(client, method, path, payload = NULL) {
+paymos_request <- function(client, method, path, payload = NULL, query = "") {
   if (!inherits(client, "paymos_client")) {
     stop("`client` must be created with `paymos_client()`.", call. = FALSE)
   }
-  if (!nzchar(client$api_key)) {
-    stop("Paymos API key must not be empty.", call. = FALSE)
+  if (!nzchar(client$api_key) || !nzchar(client$api_secret)) {
+    stop("Paymos `api_key` and `api_secret` must not be empty.", call. = FALSE)
   }
 
-  url <- paste0(client$base_url, path)
+  url <- paste0(client$base_url, path, query)
   body_json <- if (is.null(payload)) {
-    NULL
+    ""
   } else {
     as.character(jsonlite::toJSON(payload, auto_unbox = TRUE))
   }
+  ts_str <- sprintf("%.0f", as.numeric(Sys.time()))
+  auth_hdr <- paymos_authorization_header(
+    api_key = client$api_key,
+    api_secret = client$api_secret,
+    timestamp = ts_str,
+    method = method,
+    path = path,
+    query = query,
+    body = body_json
+  )
 
   headers <- c(
-    "X-Api-Key" = client$api_key,
+    "Authorization" = auth_hdr,
+    "X-Request-Timestamp" = ts_str,
     "Accept" = "application/json",
-    "User-Agent" = "paymos-r/1.0.0"
+    "User-Agent" = "paymos-r/1.0.1"
   )
-  if (!is.null(body_json)) {
+  if (nzchar(body_json)) {
     headers <- c(headers, "Content-Type" = "application/json")
   }
 
   if (is.function(client$transport)) {
-    res <- client$transport(method = method, url = url, headers = headers, body = body_json)
+    res <- client$transport(
+      method = method,
+      url = url,
+      headers = headers,
+      body = if (nzchar(body_json)) body_json else NULL
+    )
     status <- as.integer(res$status)
     raw_body <- as.character(res$body)
   } else {
     h <- curl::new_handle()
     curl::handle_setheaders(h, .list = as.list(headers))
-    if (identical(method, "POST") && !is.null(body_json)) {
+    if (identical(method, "POST") && nzchar(body_json)) {
       curl::handle_setopt(
         h,
         customrequest = "POST",
@@ -129,74 +192,88 @@ paymos_request <- function(client, method, path, payload = NULL) {
 
 `%||%` <- function(a, b) if (!is.null(a) && length(a) > 0L) a else b
 
+paymos_supported_networks <- c(
+  "TRC20", "ERC20", "BEP20", "POLYGON", "ARBITRUM",
+  "OPTIMISM", "BASE", "TON", "AVAX", "SOL", "NEAR", "SUI", "PLASMA"
+)
+
 #' Create a Hosted Paymos Invoice
 #'
-#' Creates a Paymos stablecoin checkout invoice via `POST /api/v1/invoices`.
+#' Creates a Paymos checkout invoice via `POST /v1/invoices`.
 #'
 #' @param client A `"paymos_client"` object from [paymos_client()].
 #' @param amount Positive decimal amount as character or numeric scalar.
-#' @param currency Fiat currency code (default `"USD"`).
-#' @param external_order_id Optional merchant order identifier.
-#' @param description Optional human-readable order description.
-#' @param success_url Optional redirect URL after completed payment.
-#' @param cancel_url Optional redirect URL if checkout is cancelled.
-#' @param customer_email Optional customer email address.
+#' @param currency Fiat currency code (default `"USD"`) or accepted asset symbol.
+#' @param external_order_id Required unique merchant order identifier (max 128 chars).
+#' @param network Optional blockchain network code (e.g. `"TRC20"`, `"POLYGON"`, `"BASE"`).
+#' @param client_id Optional merchant customer identifier (max 200 chars).
+#' @param customer_fee_percent Optional integer `0` to `100` overriding project fee split.
 #'
 #' @return A named list representing the created Paymos invoice.
 #' @export
 #' @examples
 #' mock <- function(method, url, headers, body) {
-#'   list(status = 200L, body = '{"id":"inv_1","checkoutUrl":"https://pay.paymos.io/inv_1"}')
+#'   list(status = 201L, body = '{"invoice_id":"inv_1","payment_url":"https://pay.paymos.io/i/inv_1"}')
 #' }
-#' client <- paymos_client("pm_test_123", environment = "sandbox", transport = mock)
-#' inv <- paymos_create_invoice(client, amount = "49.50", currency = "USD")
-#' inv$id
+#' client <- paymos_client("pk_test_123", "sk_test_123", "prj_1", transport = mock)
+#' inv <- paymos_create_invoice(client, amount = "49.50", currency = "USD", external_order_id = "ord-1")
+#' inv$invoice_id
 paymos_create_invoice <- function(client,
                                   amount,
                                   currency = "USD",
-                                  external_order_id = NULL,
-                                  description = NULL,
-                                  success_url = NULL,
-                                  cancel_url = NULL,
-                                  customer_email = NULL) {
+                                  external_order_id,
+                                  network = NULL,
+                                  client_id = NULL,
+                                  customer_fee_percent = NULL) {
+  if (!nzchar(client$project_id)) {
+    stop("`project_id` must be set on the client.", call. = FALSE)
+  }
   amt_str <- trimws(as.character(amount)[1L])
-  if (!grepl("^[0-9]+(\\.[0-9]{1,8})?$", amt_str) || suppressWarnings(as.numeric(amt_str)) <= 0) {
+  if (!grepl("^[0-9]+(\\.[0-9]{1,18})?$", amt_str) || suppressWarnings(as.numeric(amt_str)) <= 0) {
     stop("`amount` must be a positive decimal string or number.", call. = FALSE)
   }
   cur <- toupper(trimws(as.character(currency)[1L]))
   if (!grepl("^[A-Z0-9]{2,10}$", cur)) {
     stop("`currency` must be a valid currency code.", call. = FALSE)
   }
-
-  payload <- list(amount = amt_str, currency = cur)
-  if (!is.null(external_order_id) && nzchar(trimws(external_order_id))) {
-    payload$externalOrderId <- trimws(as.character(external_order_id)[1L])
+  if (missing(external_order_id) || is.null(external_order_id) || !nzchar(trimws(external_order_id))) {
+    stop("`external_order_id` is required.", call. = FALSE)
   }
-  if (!is.null(description) && nzchar(trimws(description))) {
-    payload$description <- trimws(as.character(description)[1L])
-  }
-  if (!is.null(success_url) && nzchar(trimws(success_url))) {
-    if (!paymos_is_http_url(success_url)) {
-      stop("`success_url` must be a valid http(s) URL.", call. = FALSE)
-    }
-    payload$successUrl <- trimws(as.character(success_url)[1L])
-  }
-  if (!is.null(cancel_url) && nzchar(trimws(cancel_url))) {
-    if (!paymos_is_http_url(cancel_url)) {
-      stop("`cancel_url` must be a valid http(s) URL.", call. = FALSE)
-    }
-    payload$cancelUrl <- trimws(as.character(cancel_url)[1L])
-  }
-  if (!is.null(customer_email) && nzchar(trimws(customer_email))) {
-    payload$customerEmail <- trimws(as.character(customer_email)[1L])
+  ext_id <- trimws(as.character(external_order_id)[1L])
+  if (nchar(ext_id) > 128L) {
+    stop("`external_order_id` must be at most 128 characters.", call. = FALSE)
   }
 
-  paymos_request(client, "POST", "/api/v1/invoices", payload = payload)
+  payload <- list(
+    project_id = client$project_id,
+    amount = amt_str,
+    currency = cur,
+    external_order_id = ext_id
+  )
+  if (!is.null(network) && nzchar(trimws(network))) {
+    net <- toupper(trimws(as.character(network)[1L]))
+    if (!(net %in% paymos_supported_networks)) {
+      stop(sprintf("Unsupported Paymos `network`: %s", net), call. = FALSE)
+    }
+    payload$network <- net
+  }
+  if (!is.null(client_id) && nzchar(trimws(client_id))) {
+    payload$client_id <- substr(trimws(as.character(client_id)[1L]), 1L, 200L)
+  }
+  if (!is.null(customer_fee_percent)) {
+    pct <- as.integer(customer_fee_percent)[1L]
+    if (is.na(pct) || pct < 0L || pct > 100L) {
+      stop("`customer_fee_percent` must be between 0 and 100.", call. = FALSE)
+    }
+    payload$customer_fee_percent <- pct
+  }
+
+  paymos_request(client, "POST", "/v1/invoices", payload = payload)
 }
 
 #' Retrieve a Paymos Invoice by ID
 #'
-#' Fetches invoice details via `GET /api/v1/invoices/{invoice_id}`.
+#' Fetches invoice details via `GET /v1/invoices/{invoice_id}`.
 #'
 #' @param client A `"paymos_client"` object from [paymos_client()].
 #' @param invoice_id Character scalar invoice identifier.
@@ -205,16 +282,16 @@ paymos_create_invoice <- function(client,
 #' @export
 #' @examples
 #' mock <- function(method, url, headers, body) {
-#'   list(status = 200L, body = '{"id":"inv_1","status":"paid"}')
+#'   list(status = 200L, body = '{"invoice_id":"inv_1","status":"paid"}')
 #' }
-#' client <- paymos_client("pm_test_123", environment = "sandbox", transport = mock)
+#' client <- paymos_client("pk_test_123", "sk_test_123", "prj_1", transport = mock)
 #' paymos_get_invoice(client, "inv_1")$status
 paymos_get_invoice <- function(client, invoice_id) {
   clean_id <- trimws(as.character(invoice_id)[1L])
   if (!grepl("^[A-Za-z0-9_-]{4,128}$", clean_id)) {
     stop("`invoice_id` has an invalid format.", call. = FALSE)
   }
-  paymos_request(client, "GET", paste0("/api/v1/invoices/", clean_id), payload = NULL)
+  paymos_request(client, "GET", paste0("/v1/invoices/", clean_id), payload = NULL)
 }
 
 paymos_constant_time_equal <- function(a, b) {
@@ -246,7 +323,7 @@ rawOr <- function(x, y) {
 #' @return Character scalar formatted as `t=<timestamp>,v1=<hex>`.
 #' @export
 #' @examples
-#' sig <- paymos_sign_webhook('{"eventType":"invoice.paid"}', "whsec_test", 1796590000)
+#' sig <- paymos_sign_webhook('{"event_type":"invoice.paid"}', "whsec_test", 1700000000)
 #' sig
 paymos_sign_webhook <- function(raw_body, secret, timestamp = as.integer(Sys.time())) {
   ts_str <- sprintf("%.0f", as.numeric(timestamp)[1L])
@@ -269,9 +346,9 @@ paymos_sign_webhook <- function(raw_body, secret, timestamp = as.integer(Sys.tim
 #' @return Logical scalar: `TRUE` if valid, `FALSE` otherwise.
 #' @export
 #' @examples
-#' body <- '{"eventId":"evt_1","eventType":"invoice.paid"}'
-#' sig <- paymos_sign_webhook(body, "whsec_demo", 1796590000)
-#' paymos_verify_webhook(body, sig, "whsec_demo", now = 1796590010)
+#' body <- '{"event_id":"evt_123","event_type":"invoice.paid"}'
+#' sig <- paymos_sign_webhook(body, "whsec_demo", 1700000000)
+#' paymos_verify_webhook(body, sig, "whsec_demo", now = 1700000010)
 paymos_verify_webhook <- function(raw_body,
                                   signature_header,
                                   secret,

@@ -1,15 +1,16 @@
 Package: paymos
-Title: Client for the 'Paymos' Non-Custodial Stablecoin Payment API
-Version: 1.0.0
+Title: Client for the 'Paymos' Crypto Payment Gateway API
+Version: 1.0.1
 Authors@R: c(
     person("Alex", "Volkov", , "alex@paymos.io", role = c("aut", "cre")),
     person("Paymos Labs", role = c("cph", "fnd"))
   )
 Description: Provides an R client and webhook verification toolkit for the
-    'Paymos' non-custodial stablecoin payment API (<https://paymos.io>),
-    supporting 'USDT', 'USDC', 'USD1', 'DAI', and 'XAUT' invoicing, status
-    queries, refunds, and constant-time 'HMAC-SHA256' webhook signature
-    verification with dual-secret rotation and replay protection.
+    'Paymos' crypto payment gateway API (<https://paymos.io>), supporting
+    'USDT', 'USDC', 'USD1', 'DAI', and gold-backed 'XAUT' across 13 mainnet
+    networks, canonical 'HMAC-SHA256' request signing, invoice creation and
+    lookup, and constant-time 'HMAC-SHA256' webhook signature verification
+    with dual-secret rotation and replay protection.
 License: MIT + file LICENSE
 URL: https://paymos.io, https://paymos.io/docs/server-sdks,
     https://github.com/Paymos-labs/r-sdk
