@@ -37,9 +37,17 @@ Creates a Paymos checkout invoice via \code{POST /v1/invoices}.
 }
 \examples{
 mock <- function(method, url, headers, body) {
-  list(status = 201L, body = '{"invoice_id":"inv_1","payment_url":"https://pay.paymos.io/i/inv_1"}')
+  list(
+    status = 201L,
+    body = '{"invoice_id":"inv_1","payment_url":"https://pay.paymos.io/i/inv_1"}'
+  )
 }
 client <- paymos_client("pk_test_123", "sk_test_123", "prj_1", transport = mock)
-inv <- paymos_create_invoice(client, amount = "49.50", currency = "USD", external_order_id = "ord-1")
+inv <- paymos_create_invoice(
+  client,
+  amount = "49.50",
+  currency = "USD",
+  external_order_id = "ord-1"
+)
 inv$invoice_id
 }

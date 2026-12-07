@@ -128,7 +128,7 @@ paymos_request <- function(client, method, path, payload = NULL, query = "") {
     "Authorization" = auth_hdr,
     "X-Request-Timestamp" = ts_str,
     "Accept" = "application/json",
-    "User-Agent" = "paymos-r/1.0.1"
+    "User-Agent" = "paymos-r/1.0.2"
   )
   if (nzchar(body_json)) {
     headers <- c(headers, "Content-Type" = "application/json")
@@ -213,10 +213,18 @@ paymos_supported_networks <- c(
 #' @export
 #' @examples
 #' mock <- function(method, url, headers, body) {
-#'   list(status = 201L, body = '{"invoice_id":"inv_1","payment_url":"https://pay.paymos.io/i/inv_1"}')
+#'   list(
+#'     status = 201L,
+#'     body = '{"invoice_id":"inv_1","payment_url":"https://pay.paymos.io/i/inv_1"}'
+#'   )
 #' }
 #' client <- paymos_client("pk_test_123", "sk_test_123", "prj_1", transport = mock)
-#' inv <- paymos_create_invoice(client, amount = "49.50", currency = "USD", external_order_id = "ord-1")
+#' inv <- paymos_create_invoice(
+#'   client,
+#'   amount = "49.50",
+#'   currency = "USD",
+#'   external_order_id = "ord-1"
+#' )
 #' inv$invoice_id
 paymos_create_invoice <- function(client,
                                   amount,
