@@ -38,8 +38,65 @@ paymos_client <- function(api_key,
   }
   timeout <- max(5, min(60, as.numeric(timeout)))
 
+  if (grepl("[\\r\\n]", api_key, perl = TRUE) || grepl("[\\r\\n]", api_secret, perl = TRUE)) {
+    stop("`api_key` and `api_secret` must not contain CR or LF characters.", call. = FALSE)
+  }
+  if (!is.null(base_url)) {
+    if (!is.character(base_url) || length(base_url) != 1L || is.na(base_url)) {
+      stop("`base_url` must be a single character string.", call. = FALSE)
+    }
+    if (grepl("[\\r\\n]", base_url, perl = TRUE)) {
+      stop("`base_url` must not contain CR or LF characters.", call. = FALSE)
+    }
+  }
   resolved_url <- if (!is.null(base_url) && nzchar(trimws(base_url))) {
-    sub("/+$", "", trimws(as.character(base_url)[1L]))
+    candidate <- sub("/+$", "", trimws(base_url))
+    if (grepl("[\\x01-\\x20\\x7F?#@\\\\]", candidate, perl = TRUE)) {
+      stop("`base_url` must not contain whitespace, control characters, userinfo, query, fragment, or backslashes.", call. = FALSE)
+    }
+    lower_candidate <- tolower(candidate)
+    if (!grepl("\\Ahttps://([^/:\\[\\]]+|\\[[0-9a-f:]+\\])(:[0-9]{1,5})?(/|\\z)", lower_candidate, perl = TRUE)) {
+      stop("`base_url` must be a valid https:// URL with a non-empty host.", call. = FALSE)
+    }
+    rest <- substring(lower_candidate, 9L)
+    authority <- sub("/.*$", "", rest)
+    if (startsWith(authority, "[")) {
+      close_idx <- regexpr("]", authority, fixed = TRUE)[1L]
+      ipv6_host <- substr(authority, 2L, close_idx - 1L)
+      tail_part <- substring(authority, close_idx + 1L)
+      if (nzchar(tail_part)) {
+        port_num <- suppressWarnings(as.integer(substring(tail_part, 2L)))
+        if (is.na(port_num) || port_num < 1L || port_num > 65535L) {
+          stop("`base_url` port must be in range 1..65535.", call. = FALSE)
+        }
+      }
+      if (!paymos_is_public_ipv6_(ipv6_host)) {
+        stop("`base_url` must not target malformed, loopback, link-local, unique-local, multicast, or reserved IPv6 addresses.", call. = FALSE)
+      }
+    } else {
+      colon_idx <- regexpr(":", authority, fixed = TRUE)[1L]
+      raw_host <- if (colon_idx > 0L) {
+        port_num <- suppressWarnings(as.integer(substring(authority, colon_idx + 1L)))
+        if (is.na(port_num) || port_num < 1L || port_num > 65535L) {
+          stop("`base_url` port must be in range 1..65535.", call. = FALSE)
+        }
+        substr(authority, 1L, colon_idx - 1L)
+      } else {
+        authority
+      }
+      host <- sub("\\.+$", "", raw_host)
+      if (!nzchar(host)) {
+        stop("`base_url` must specify a non-empty host.", call. = FALSE)
+      }
+      if (host %in% c("localhost", "metadata", "metadata.google.internal") ||
+          grepl("\\.(localhost|local|localdomain|internal)$", host, perl = TRUE)) {
+        stop("`base_url` must not target localhost or internal host names.", call. = FALSE)
+      }
+      if (paymos_is_non_public_or_noncanonical_ipv4_(host)) {
+        stop("`base_url` must not target loopback, private, link-local, non-canonical, or reserved IPv4 addresses.", call. = FALSE)
+      }
+    }
+    candidate
   } else {
     "https://api.paymos.io"
   }
@@ -152,6 +209,7 @@ paymos_request <- function(client, method, path, payload = NULL, query = "") {
         customrequest = "POST",
         postfields = body_json,
         timeout = as.integer(client$timeout),
+        followlocation = FALSE,
         ssl_verifypeer = TRUE,
         ssl_verifyhost = 2L
       )
@@ -160,6 +218,7 @@ paymos_request <- function(client, method, path, payload = NULL, query = "") {
         h,
         customrequest = method,
         timeout = as.integer(client$timeout),
+        followlocation = FALSE,
         ssl_verifypeer = TRUE,
         ssl_verifyhost = 2L
       )
@@ -371,6 +430,13 @@ paymos_verify_webhook <- function(raw_body,
   if (!is.character(secret) || length(secret) != 1L || is.na(secret)) {
     return(FALSE)
   }
+  if (!is.numeric(tolerance_seconds) || length(tolerance_seconds) != 1L ||
+      is.na(tolerance_seconds) || !is.finite(tolerance_seconds) || tolerance_seconds <= 0) {
+    return(FALSE)
+  }
+  if (!is.numeric(now) || length(now) != 1L || is.na(now) || !is.finite(now)) {
+    return(FALSE)
+  }
   clean_secret <- trimws(secret)
   clean_header <- trimws(signature_header)
   if (!nzchar(clean_secret) || !nzchar(clean_header)) {
@@ -378,6 +444,7 @@ paymos_verify_webhook <- function(raw_body,
   }
 
   parts <- strsplit(clean_header, ",", fixed = TRUE)[[1L]]
+  ts_raw <- NULL
   ts <- NA_real_
   sigs <- character(0)
 
@@ -386,27 +453,154 @@ paymos_verify_webhook <- function(raw_body,
     if (length(kv) != 2L) next
     k <- trimws(kv[1L])
     v <- trimws(kv[2L])
-    if (identical(k, "t") && grepl("^[0-9]+$", v)) {
-      ts <- suppressWarnings(as.numeric(v))
-    } else if (identical(k, "v1") && grepl("^[0-9a-fA-F]{64}$", v)) {
+    if (identical(k, "t")) {
+      if (!is.null(ts_raw) || !grepl("\\A(0|[1-9][0-9]{0,11})\\z", v, perl = TRUE)) {
+        return(FALSE)
+      }
+      ts_raw <- v
+      ts <- as.numeric(v)
+    } else if (identical(k, "v1") && grepl("\\A[0-9a-fA-F]{64}\\z", v, perl = TRUE)) {
+      if (length(sigs) >= 16L) {
+        return(FALSE)
+      }
       sigs <- c(sigs, tolower(v))
     }
   }
 
-  if (is.na(ts) || length(sigs) == 0L) {
+  if (is.null(ts_raw) || is.na(ts) || !is.finite(ts) || length(sigs) == 0L) {
     return(FALSE)
   }
 
-  if (tolerance_seconds > 0 && abs(as.numeric(now)[1L] - ts) > tolerance_seconds) {
+  age <- abs(as.numeric(now)[1L] - ts)
+  if (is.na(age) || !is.finite(age) || age > as.numeric(tolerance_seconds)[1L]) {
     return(FALSE)
   }
 
-  ts_str <- sprintf("%.0f", ts)
-  expected <- tolower(as.character(openssl::sha256(paste0(ts_str, ".", raw_body), key = clean_secret)))
+  expected <- tolower(as.character(openssl::sha256(paste0(ts_raw, ".", raw_body), key = clean_secret)))
   for (cand in sigs) {
     if (paymos_constant_time_equal(expected, cand)) {
       return(TRUE)
     }
   }
   FALSE
+}
+
+paymos_is_numeric_or_hex_label_ <- function(label) {
+  if (!nzchar(label)) {
+    return(FALSE)
+  }
+  if (grepl("\\A0[xX][0-9a-fA-F]+\\z", label, perl = TRUE)) {
+    return(TRUE)
+  }
+  grepl("\\A[0-9]+\\z", label, perl = TRUE)
+}
+
+paymos_is_non_public_or_noncanonical_ipv4_ <- function(host) {
+  labels <- strsplit(host, ".", fixed = TRUE)[[1L]]
+  if (length(labels) == 0L) {
+    return(TRUE)
+  }
+  if (!all(vapply(labels, paymos_is_numeric_or_hex_label_, logical(1L)))) {
+    return(FALSE)
+  }
+  if (length(labels) != 4L) {
+    return(TRUE)
+  }
+  octets <- integer(4L)
+  for (i in seq_len(4L)) {
+    part <- labels[i]
+    if (!grepl("\\A(0|[1-9][0-9]{0,2})\\z", part, perl = TRUE)) {
+      return(TRUE)
+    }
+    val <- suppressWarnings(as.integer(part))
+    if (is.na(val) || val < 0L || val > 255L) {
+      return(TRUE)
+    }
+    octets[i] <- val
+  }
+  b0 <- octets[1L]
+  b1 <- octets[2L]
+  b0 == 0L ||
+    b0 == 10L ||
+    (b0 == 100L && bitwAnd(b1, 0xC0L) == 64L) ||
+    b0 == 127L ||
+    (b0 == 169L && b1 == 254L) ||
+    (b0 == 172L && b1 >= 16L && b1 <= 31L) ||
+    (b0 == 192L && b1 == 168L) ||
+    (b0 == 198L && (b1 == 18L || b1 == 19L)) ||
+    b0 >= 224L
+}
+
+paymos_is_public_ipv6_ <- function(host) {
+  if (!nzchar(host) || grepl("[.%]", host, perl = TRUE)) {
+    return(FALSE)
+  }
+  parse_part <- function(part) {
+    if (!nzchar(part)) {
+      return(integer(0L))
+    }
+    if (grepl("^:|:$", part, perl = TRUE)) {
+      return(NULL)
+    }
+    segs <- strsplit(part, ":", fixed = TRUE)[[1L]]
+    out <- integer(length(segs))
+    for (i in seq_along(segs)) {
+      seg <- segs[i]
+      if (!grepl("\\A[0-9a-f]{1,4}\\z", seg, perl = TRUE)) {
+        return(NULL)
+      }
+      val <- strtoi(seg, 16L)
+      if (is.na(val)) {
+        return(NULL)
+      }
+      out[i] <- val
+    }
+    out
+  }
+
+  dbl <- regexpr("::", host, fixed = TRUE)[1L]
+  groups <- NULL
+  if (dbl < 0L) {
+    parsed <- parse_part(host)
+    if (is.null(parsed) || length(parsed) != 8L) {
+      return(FALSE)
+    }
+    groups <- parsed
+  } else {
+    right_raw <- substring(host, dbl + 2L)
+    if (regexpr("::", right_raw, fixed = TRUE)[1L] > 0L) {
+      return(FALSE)
+    }
+    left_raw <- if (dbl > 1L) substr(host, 1L, dbl - 1L) else ""
+    left <- parse_part(left_raw)
+    right <- parse_part(right_raw)
+    if (is.null(left) || is.null(right) || (length(left) + length(right)) >= 8L) {
+      return(FALSE)
+    }
+    groups <- c(left, rep.int(0L, 8L - length(left) - length(right)), right)
+  }
+
+  first4_zero <- groups[1L] == 0L && groups[2L] == 0L && groups[3L] == 0L && groups[4L] == 0L
+  if (first4_zero && groups[5L] == 0L && (groups[6L] == 0L || groups[6L] == 0xFFFFL)) {
+    return(FALSE)
+  }
+  if (first4_zero && groups[5L] == 0xFFFFL && groups[6L] == 0L) {
+    return(FALSE)
+  }
+  if (groups[1L] == 0x0064L && groups[2L] == 0xFF9BL) {
+    return(FALSE)
+  }
+  if (bitwAnd(groups[1L], 0xFFC0L) == 0xFE80L || bitwAnd(groups[1L], 0xFFC0L) == 0xFEC0L) {
+    return(FALSE)
+  }
+  if (bitwAnd(groups[1L], 0xFE00L) == 0xFC00L || bitwAnd(groups[1L], 0xFF00L) == 0xFF00L) {
+    return(FALSE)
+  }
+  if (groups[1L] == 0x2001L && groups[2L] == 0x0DB8L) {
+    return(FALSE)
+  }
+  if (groups[1L] == 0x0100L && groups[2L] == 0L && groups[3L] == 0L && groups[4L] == 0L) {
+    return(FALSE)
+  }
+  TRUE
 }
